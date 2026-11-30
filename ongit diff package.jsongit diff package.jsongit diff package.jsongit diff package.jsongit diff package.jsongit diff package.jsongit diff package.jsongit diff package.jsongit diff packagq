@@ -1,0 +1,61 @@
+warning: in the working copy of 'package.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'playwright.config.ts', LF will be replaced by CRLF the next time Git touches it
+[1mdiff --git a/package.json b/package.json[m
+[1mindex 295d9f0..d9bbd99 100644[m
+[1m--- a/package.json[m
+[1m+++ b/package.json[m
+[36m@@ -3,11 +3,14 @@[m
+   "private": true,[m
+   "description": "Quick smoke tests of the Phlebotex dashboard (run after every new build).",[m
+   "scripts": {[m
+[31m-    "smoke": "playwright test",[m
+[31m-    "smoke:headed": "playwright test --headed",[m
+[31m-    "smoke:ui": "playwright test --ui",[m
+[32m+[m[32m    "smoke": "playwright test --project=smoke",[m
+[32m+[m[32m    "smoke:headed": "playwright test --project=smoke --headed",[m
+[32m+[m[32m    "smoke:ui": "playwright test --project=smoke --ui",[m
+     "report": "playwright show-report",[m
+[31m-    "install-browsers": "playwright install chromium"[m
+[32m+[m[32m    "install-browsers": "playwright install chromium",[m
+[32m+[m[32m    "features": "playwright test --project=features",[m
+[32m+[m[32m    "features:headed": "playwright test --project=features --headed",[m
+[32m+[m[32m    "all": "playwright test"[m
+   },[m
+   "devDependencies": {[m
+     "@playwright/test": "1.63.0",[m
+[36m@@ -15,4 +18,4 @@[m
+     "dotenv": "18.0.6",[m
+     "typescript": "5.8.3"[m
+   }[m
+[31m-}[m
+[32m+[m[32m}[m
+\ No newline at end of file[m
+[1mdiff --git a/playwright.config.ts b/playwright.config.ts[m
+[1mindex a9d427a..c4777f5 100644[m
+[1m--- a/playwright.config.ts[m
+[1m+++ b/playwright.config.ts[m
+[36m@@ -9,6 +9,8 @@[m [mconst baseURL = process.env.E2E_BASE_URL ?? 'https://stage-dashboard.phlebotex.c[m
+ /** Where the signed-in session is kept: the tests sign in ONCE and reuse it. */[m
+ export const ADMIN_STATE = path.resolve(__dirname, '.auth/admin.json');[m
+ [m
+[32m+[m[32mconst desktop = { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, storageState: ADMIN_STATE };[m
+[32m+[m
+ export default defineConfig({[m
+   testDir: './tests',[m
+   outputDir: './test-results',[m
+[36m@@ -31,11 +33,9 @@[m [mexport default defineConfig({[m
+   },[m
+   projects: [[m
+     { name: 'setup', testMatch: /auth\.setup\.ts/ },[m
+[31m-    {[m
+[31m-      name: 'smoke',[m
+[31m-      testIgnore: /auth\.setup\.ts/,[m
+[31m-      dependencies: ['setup'],[m
+[31m-      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, storageState: ADMIN_STATE }[m
+[31m-    }[m
+[32m+[m[32m    // the quick check to run after every new build[m
+[32m+[m[32m    { name: 'smoke', testMatch: /\.smoke\.spec\.ts/, dependencies: ['setup'], use: desktop },[m
+[32m+[m[32m    // the feature checks (contract form, assign tags, tags in patients, request inquiry)[m
+[32m+[m[32m    { name: 'features', testMatch: /features\/.*\.spec\.ts/, dependencies: ['setup'], use: desktop }[m
+   ][m
+ });[m

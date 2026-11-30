@@ -9,6 +9,8 @@ const baseURL = process.env.E2E_BASE_URL ?? 'https://stage-dashboard.phlebotex.c
 /** Where the signed-in session is kept: the tests sign in ONCE and reuse it. */
 export const ADMIN_STATE = path.resolve(__dirname, '.auth/admin.json');
 
+const desktop = { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, storageState: ADMIN_STATE };
+
 export default defineConfig({
   testDir: './tests',
   outputDir: './test-results',
@@ -31,11 +33,9 @@ export default defineConfig({
   },
   projects: [
     { name: 'setup', testMatch: /auth\.setup\.ts/ },
-    {
-      name: 'smoke',
-      testIgnore: /auth\.setup\.ts/,
-      dependencies: ['setup'],
-      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, storageState: ADMIN_STATE }
-    }
+    // the quick check to run after every new build
+    { name: 'smoke', testMatch: /\.smoke\.spec\.ts/, dependencies: ['setup'], use: desktop },
+    // the feature checks (contract form, assign tags, tags in patients, request inquiry)
+    { name: 'features', testMatch: /features\/.*\.spec\.ts/, dependencies: ['setup'], use: desktop }
   ]
 });

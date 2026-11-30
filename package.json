@@ -3,11 +3,14 @@
   "private": true,
   "description": "Quick smoke tests of the Phlebotex dashboard (run after every new build).",
   "scripts": {
-    "smoke": "playwright test",
-    "smoke:headed": "playwright test --headed",
-    "smoke:ui": "playwright test --ui",
+    "smoke": "playwright test --project=smoke",
+    "smoke:headed": "playwright test --project=smoke --headed",
+    "smoke:ui": "playwright test --project=smoke --ui",
     "report": "playwright show-report",
-    "install-browsers": "playwright install chromium"
+    "install-browsers": "playwright install chromium",
+    "features": "playwright test --project=features",
+    "features:headed": "playwright test --project=features --headed",
+    "all": "playwright test"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",
