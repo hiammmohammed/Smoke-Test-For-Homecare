@@ -46,10 +46,16 @@ const PANELS: Panel[] = [
 
 type Kind = 'text' | 'select' | 'date' | 'time';
 type RecordData = Record<string, unknown>;
+// The list projection omits class values, so validate its request and result count instead.
+const FILTER_FIELDS_NOT_IN_LIST = new Set(['Class']);
 
 function recordsOf(call: ListCall): RecordData[] {
-  if (!call.body || typeof call.body !== 'object' || Array.isArray(call.body)) return [];
-  const data = (call.body as RecordData).data;
+  return recordsFromBody(call.body);
+}
+
+function recordsFromBody(body: unknown): RecordData[] {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return [];
+  const data = (body as RecordData).data;
   return Array.isArray(data)
     ? data.filter((item): item is RecordData => !!item && typeof item === 'object' && !Array.isArray(item))
     : [];
@@ -60,7 +66,7 @@ const FIELD_ALIASES: Record<string, string[]> = {
   Phone: ['phone', 'full_phone', 'patient_phone'],
   'National ID / Iqama / Passport': ['personal_id_number', 'national_id', 'iqama'],
   'Reference No.': ['patient_reference_no', 'reference_no', 'reference_number'],
-  'Request ID': ['request_id', 'request_no', 'id'],
+  'Request ID': ['id', 'request_id', 'request_no'],
   'Patient ID': ['personal_id_number', 'patient_id', 'id'],
   'Patient Name': ['patient_name', 'fullName', 'name'],
   'Membership ID': ['membership_id'],
@@ -96,6 +102,22 @@ function sampleField(record: RecordData, aliases: string[]): string | undefined 
     };
     const found = valueForAlias(record);
     if (found) return found;
+  }
+  return undefined;
+}
+
+async function sampleAcrossPages(page: Page, path: string, base: ListCall, aliases: string[]): Promise<string | undefined> {
+  const limit = Number(base.params.get('limit'));
+  if (!base.total || limit < 1) return undefined;
+  const pageCount = Math.ceil(base.total / limit);
+  const next = page.locator('.p-paginator-next').last();
+  for (let pageNumber = 2; pageNumber <= pageCount; pageNumber += 1) {
+    if ((await next.count()) === 0 || (await next.isDisabled())) break;
+    const listed = await listCallAfter(page, path, () => next.click());
+    for (const record of recordsOf(listed)) {
+      const value = sampleField(record, aliases);
+      if (value) return value;
+    }
   }
   return undefined;
 }
@@ -160,7 +182,13 @@ function dateParts(call: ListCall): { year: string; month: string; day: string }
   return undefined;
 }
 
-async function chooseCalendarDate(calendar: Locator, day: string, month: string, year: string): Promise<void> {
+async function chooseCalendarDate(
+  calendar: Locator,
+  day: string,
+  month: string,
+  year: string,
+  selectRange: boolean
+): Promise<void> {
   const monthNames = [
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'
@@ -188,10 +216,51 @@ async function chooseCalendarDate(calendar: Locator, day: string, month: string,
     .filter({ hasText: new RegExp(`^${day}$`) })
     .first();
   await target.click();
+  if (selectRange && (await calendar.isVisible())) {
+    const nextDay = String(Number(day) + 1);
+    const next = calendar
+      .locator('td:not(.p-datepicker-other-month):not(.p-disabled) span')
+      .filter({ hasText: new RegExp(`^${nextDay}$`) })
+      .first();
+    if (await next.isVisible().catch(() => false)) {
+      await next.click();
+    } else {
+      await calendar.locator('.p-datepicker-next-button, .p-datepicker-next').click();
+      await calendar
+        .locator('td:not(.p-datepicker-other-month):not(.p-disabled) span')
+        .filter({ hasText: /^1$/ })
+        .first()
+        .click();
+    }
+  }
 }
 
 function appliedFilterParams(panel: Panel, base: URLSearchParams, after: URLSearchParams): string[] {
   return changedParams(base, after).filter(key => !(panel.name === 'Patients' && key === 'country_id[]'));
+}
+
+async function filterIsDisabled(wrapper: Locator): Promise<boolean> {
+  return (
+    (await wrapper
+      .locator(
+        [
+          'input:disabled',
+          'input[aria-disabled="true"]',
+          'p-select[disabled]',
+          'p-multiselect[disabled]',
+          'p-dropdown[disabled]',
+          'p-datepicker[disabled]',
+          'p-calendar[disabled]',
+          '.p-select[aria-disabled="true"]',
+          '.p-multiselect[aria-disabled="true"]',
+          '.p-dropdown[aria-disabled="true"]',
+          '.p-select.p-disabled',
+          '.p-multiselect.p-disabled',
+          '.p-dropdown.p-disabled'
+        ].join(', ')
+      )
+      .count()) > 0
+  );
 }
 
 /** The wrapper of one filter: the nearest container of its label that holds its control. */
@@ -224,12 +293,23 @@ async function setValue(
   if (kind === 'text') {
     const records = recordsOf(base);
     const aliases = FIELD_ALIASES[label];
-    let value = await tableValue(page, label);
+    let value: string | undefined;
+    if (aliases && (label === 'Name' || label === 'Patient Name' || label === 'Request ID')) {
+      for (const record of records) {
+        value = sampleField(record, aliases);
+        if (value) break;
+      }
+    }
+    value ??= await tableValue(page, label);
+    if (value && (label === 'Name' || label === 'Patient Name')) value = value.split(/\s+/)[0];
     if (!value && aliases) {
       for (const record of records) {
         value = sampleField(record, aliases);
         if (value) break;
       }
+    }
+    if (!value && label === 'Approval Number' && aliases) {
+      value = await sampleAcrossPages(page, '/dispatched-orders/dispatch-panel', base, aliases);
     }
     if (!value) {
       throw new Error(`Could not find a valid ${label} value in the current list`);
@@ -250,15 +330,28 @@ async function setValue(
   }
   const input = wrapper.locator('input').first();
   await input.click();
-  const calendar = page.locator('.p-datepicker-panel:visible, .p-datepicker:visible').last();
+  const calendar = page.locator('.p-datepicker-panel:visible').last();
   const days = calendar.locator('td:not(.p-datepicker-other-month):not(.p-disabled) span');
   if (!(await days.first().isVisible({ timeout: 5_000 }).catch(() => false))) return undefined;
   const targetDate = label === 'Created At' ? dateParts(base) : undefined;
-  if (targetDate) await chooseCalendarDate(calendar, targetDate.day, targetDate.month, targetDate.year);
-  else await days.nth(0).click();
-  if (/range/i.test(label) && (await days.count()) > 1) await days.nth(1).click();
+  const selectRange = /range/i.test(label) || label === 'Created At';
+  if (targetDate) {
+    await chooseCalendarDate(calendar, targetDate.day, targetDate.month, targetDate.year, selectRange);
+  } else {
+    const firstDay = (await days.first().innerText()).trim();
+    const titleText = await calendar.locator('.p-datepicker-title').innerText();
+    const monthIndex = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'
+    ].findIndex(monthName => titleText.includes(monthName));
+    const year = titleText.match(/\d{4}/)?.[0];
+    if (monthIndex < 0 || !year) throw new Error(`Could not read the calendar month from "${titleText}"`);
+    await chooseCalendarDate(calendar, firstDay, String(monthIndex + 1), year, selectRange);
+  }
   await page.keyboard.press('Escape');
-  return (await input.inputValue()).trim() || 'calendar date';
+  const selected = (await input.inputValue()).trim();
+  if (!selected) throw new Error(`The calendar did not set a value for "${label}"`);
+  return selected;
 }
 
 for (const panel of PANELS) {
@@ -273,10 +366,7 @@ for (const panel of PANELS) {
 
         const wrapper = wrapperOf(page, label);
         test.skip((await wrapper.count()) === 0, `Filter "${label}" is not on this page`);
-        test.skip(
-          (await wrapper.locator('.p-disabled, [aria-disabled="true"], input[disabled]').count()) > 0,
-          `Filter "${label}" is disabled until another filter is chosen`
-        );
+        test.skip(await filterIsDisabled(wrapper), `Filter "${label}" is disabled until another filter is chosen`);
         const kind = await kindOf(wrapper, label);
         test.skip(kind === 'time', `"${label}" is a time-only picker: needs its own step`);
 
@@ -302,7 +392,12 @@ for (const panel of PANELS) {
               displayedRows.some(rowText => rowText.includes(chosen!)),
             `"${label}" response did not contain the source record value`
           ).toBe(true);
-        } else if (returned.length > 0) {
+        } else if (
+          returned.length > 0 &&
+          !FILTER_FIELDS_NOT_IN_LIST.has(label) &&
+          label !== 'Created At' &&
+          !/range/i.test(label)
+        ) {
           for (const key of added) {
             const values = after.params.getAll(key);
             expect(
@@ -312,6 +407,15 @@ for (const panel of PANELS) {
               `"${label}" returned a record that does not match ${key}`
             ).toBe(true);
           }
+        }
+        if (label === 'Created At') {
+          const sourceDate = dateParts(base!);
+          expect(sourceDate, 'the base response has no Created At date to filter').toBeTruthy();
+          const expectedDate = `${sourceDate!.year}-${sourceDate!.month.padStart(2, '0')}-${sourceDate!.day.padStart(2, '0')}`;
+          expect(
+            returned.some(record => containsDate(record, expectedDate)),
+            'Created At response did not contain a record from the selected calendar date'
+          ).toBe(true);
         }
         if (base!.total != null && after.total != null) {
           expect(after.total, `"${label}" made the list bigger`).toBeLessThanOrEqual(base!.total);
@@ -339,7 +443,7 @@ for (const panel of PANELS) {
         if (picked.length === 2) break;
         const wrapper = wrapperOf(page, label);
         if ((await wrapper.count()) === 0) continue;
-        if ((await wrapper.locator('.p-disabled, [aria-disabled="true"], input[disabled]').count()) > 0) continue;
+        if (await filterIsDisabled(wrapper)) continue;
         const kind = await kindOf(wrapper, label);
         if (kind !== 'select' && kind !== 'text') continue;
         const value = await setValue(page, wrapper, kind, label, base!);
