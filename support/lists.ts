@@ -1,4 +1,4 @@
-import type { Locator, Page, Response } from '@playwright/test';
+import type { Locator, Page, Request, Response } from '@playwright/test';
 
 /** One answer of a list call (the call that loads a table's rows). */
 export type ListCall = {
@@ -16,14 +16,18 @@ function apiPathForPage(path: string): string {
 }
 
 /** Match the paged list endpoint for a page, not unrelated paginated lookup requests. */
-export function isListCall(response: Response, pagePath?: string): boolean {
-  if (response.request().method() !== 'GET') return false;
-  const url = new URL(response.url());
+function isListRequest(request: Request, pagePath?: string): boolean {
+  if (request.method() !== 'GET') return false;
+  const url = new URL(request.url());
   const page = Number(url.searchParams.get('page'));
   if (!url.pathname.includes('/v1/') || !Number.isInteger(page) || page < 1 || url.searchParams.get('limit') === '0') {
     return false;
   }
   return !pagePath || url.pathname.endsWith(`/v1${apiPathForPage(pagePath)}`);
+}
+
+export function isListCall(response: Response, pagePath?: string): boolean {
+  return isListRequest(response.request(), pagePath);
 }
 
 /** The total number of rows an answer reports (looks for a "total" number near the top of the JSON). */
@@ -58,11 +62,14 @@ export async function listCallAfter(
   action: () => Promise<unknown>,
   timeout = 30_000
 ): Promise<ListCall> {
-  const waiting = page.waitForResponse(response => isListCall(response, pagePath), {
+  const waiting = page.waitForRequest(request => isListRequest(request, pagePath), {
     timeout
   });
   await action();
-  return toListCall(await waiting);
+  const request = await waiting;
+  const response = await request.response();
+  if (!response) throw new Error(`List request failed before receiving a response: ${request.url()}`);
+  return toListCall(response);
 }
 
 /** Opens a page and returns its first list call (null if the page loads no paged list). */

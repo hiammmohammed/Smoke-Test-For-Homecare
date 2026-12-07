@@ -46,6 +46,10 @@ const PANELS: Panel[] = [
 
 type Kind = 'text' | 'select' | 'date' | 'time';
 type RecordData = Record<string, unknown>;
+const PREFERENCE_FILTERS = new Set([
+  'Phlebotomist', 'Gender', 'Flag', 'Skill', 'Visit / Date Range', 'Shift'
+]);
+const SERVICE_FILTERS = new Set(['Category', 'Client Category', 'Payer', 'Contract']);
 // The list projection omits class values, so validate its request and result count instead.
 const FILTER_FIELDS_NOT_IN_LIST = new Set(['Class']);
 
@@ -66,7 +70,7 @@ const FIELD_ALIASES: Record<string, string[]> = {
   Phone: ['phone', 'full_phone', 'patient_phone'],
   'National ID / Iqama / Passport': ['personal_id_number', 'national_id', 'iqama'],
   'Reference No.': ['patient_reference_no', 'reference_no', 'reference_number'],
-  'Request ID': ['id', 'request_id', 'request_no'],
+  'Request ID': ['request_id', 'request_no', 'id'],
   'Patient ID': ['personal_id_number', 'patient_id', 'id'],
   'Patient Name': ['patient_name', 'fullName', 'name'],
   'Membership ID': ['membership_id'],
@@ -125,7 +129,8 @@ async function sampleAcrossPages(page: Page, path: string, base: ListCall, alias
 async function tableValue(page: Page, label: string): Promise<string | undefined> {
   const headerName: Record<string, string> = {
     Name: 'Patient Name',
-    'Reference No.': 'Ref No.'
+    'Reference No.': 'Ref No.',
+    'Request ID': 'Request ID'
   };
   const expected = (headerName[label] ?? label).trim().toLowerCase();
   const headers = page.locator('.p-datatable-thead th');
@@ -264,18 +269,40 @@ async function filterIsDisabled(wrapper: Locator): Promise<boolean> {
 }
 
 /** The wrapper of one filter: the nearest container of its label that holds its control. */
-function wrapperOf(page: Page, label: string): Locator {
+function visibleLabel(page: Page, label: string): Locator {
   return page
-    .locator(
-      `xpath=//label[normalize-space(.)="${label}"]/ancestor::*[.//input or .//p-select or .//p-multiselect or .//p-datepicker][1]`
-    )
+    .locator('label:visible')
+    .filter({ hasText: new RegExp(`^\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`) })
     .first();
 }
 
+function wrapperOf(page: Page, label: string): Locator {
+  return visibleLabel(page, label)
+    .locator('xpath=ancestor::*[.//input or .//p-select or .//p-multiselect or .//p-datepicker][1]');
+}
+
+async function expandFilterSection(page: Page, label: string): Promise<void> {
+  if ((await visibleLabel(page, label).count()) > 0) return;
+  const sectionName = PREFERENCE_FILTERS.has(label)
+    ? 'PREFERRENCES'
+    : SERVICE_FILTERS.has(label)
+      ? 'SERVICES'
+      : undefined;
+  if (!sectionName) return;
+  await page
+    .locator('button.sec-hdr:visible')
+    .filter({ hasText: new RegExp(`${sectionName}$`, 'i') })
+    .click();
+}
+
 async function kindOf(wrapper: Locator, label: string): Promise<Kind> {
-  if ((await wrapper.locator('p-multiselect, p-select, p-dropdown').count()) > 0) return 'select';
+  if ((await wrapper.locator('p-multiselect:visible, p-select:visible, p-dropdown:visible').count()) > 0) {
+    return 'select';
+  }
   if (
-    (await wrapper.locator('p-datepicker, p-calendar, input[readonly], input[aria-haspopup="dialog"]').count()) > 0
+    (await wrapper
+      .locator('p-datepicker:visible, p-calendar:visible, input[readonly]:visible, input[aria-haspopup="dialog"]:visible')
+      .count()) > 0
   ) {
     return /time/i.test(label) && !/date|range/i.test(label) ? 'time' : 'date';
   }
@@ -294,7 +321,21 @@ async function setValue(
     const records = recordsOf(base);
     const aliases = FIELD_ALIASES[label];
     let value: string | undefined;
-    if (aliases && (label === 'Name' || label === 'Patient Name' || label === 'Request ID')) {
+    if (aliases && (label === 'Request ID' || label === 'Accession Number')) {
+      for (const record of records) {
+        const directValue = aliases
+          .map(alias => record[alias])
+          .find(
+            (field): field is string | number =>
+              (typeof field === 'string' || typeof field === 'number') && !!String(field).trim()
+          );
+        if (directValue !== undefined) {
+          value = String(directValue).trim();
+          break;
+        }
+      }
+      if (!value) value = await tableValue(page, label);
+    } else if (aliases && (label === 'Name' || label === 'Patient Name')) {
       for (const record of records) {
         value = sampleField(record, aliases);
         if (value) break;
@@ -302,23 +343,24 @@ async function setValue(
     }
     value ??= await tableValue(page, label);
     if (value && (label === 'Name' || label === 'Patient Name')) value = value.split(/\s+/)[0];
-    if (!value && aliases) {
+    if (!value && aliases && label !== 'Accession Number') {
       for (const record of records) {
         value = sampleField(record, aliases);
         if (value) break;
       }
     }
+    if (!value && label === 'Accession Number') return undefined;
     if (!value && label === 'Approval Number' && aliases) {
       value = await sampleAcrossPages(page, '/dispatched-orders/dispatch-panel', base, aliases);
     }
     if (!value) {
       throw new Error(`Could not find a valid ${label} value in the current list`);
     }
-    await wrapper.locator('input').first().fill(value);
+    await wrapper.locator('input:visible').first().fill(value);
     return value;
   }
   if (kind === 'select') {
-    const control = wrapper.locator('p-multiselect, p-select, p-dropdown').first();
+    const control = wrapper.locator('p-multiselect:visible, p-select:visible, p-dropdown:visible').first();
     await control.click();
     const overlay = page.locator('.p-select-overlay:visible, .p-multiselect-overlay:visible').last();
     const option = overlay.locator('li[role="option"], li.p-select-option, li.p-multiselect-option').first();
@@ -328,7 +370,7 @@ async function setValue(
     await page.keyboard.press('Escape');
     return selected;
   }
-  const input = wrapper.locator('input').first();
+  const input = wrapper.locator('input:visible').first();
   await input.click();
   const calendar = page.locator('.p-datepicker-panel:visible').last();
   const days = calendar.locator('td:not(.p-datepicker-other-month):not(.p-disabled) span');
@@ -348,7 +390,12 @@ async function setValue(
     if (monthIndex < 0 || !year) throw new Error(`Could not read the calendar month from "${titleText}"`);
     await chooseCalendarDate(calendar, firstDay, String(monthIndex + 1), year, selectRange);
   }
-  await page.keyboard.press('Escape');
+  const applyDate = page.locator('button:visible').filter({ hasText: /^\s*Apply\s*$/i }).last();
+  if (await applyDate.isVisible().catch(() => false)) {
+    await applyDate.click();
+  } else {
+    await page.keyboard.press('Escape');
+  }
   const selected = (await input.inputValue()).trim();
   if (!selected) throw new Error(`The calendar did not set a value for "${label}"`);
   return selected;
@@ -363,7 +410,9 @@ for (const panel of PANELS) {
         if (label === 'Name' || label === 'Patient Name') await stubTranslation(page);
         const base = await openList(page, panel.path);
         test.skip(!base, 'The page did not load a paged list');
+        expect(base!.status, `initial list call ${base!.url}`).toBeLessThan(400);
 
+        await expandFilterSection(page, label);
         const wrapper = wrapperOf(page, label);
         test.skip((await wrapper.count()) === 0, `Filter "${label}" is not on this page`);
         test.skip(await filterIsDisabled(wrapper), `Filter "${label}" is disabled until another filter is chosen`);
@@ -424,6 +473,12 @@ for (const panel of PANELS) {
         // reset
         const reset = await listCallAfter(page, panel.path, () => button(page, /^\s*Reset\s*$/i).click());
         expect(reset.status, `reset call ${reset.url}`).toBeLessThan(400);
+        if (kind === 'date') {
+          const inputs = wrapper.locator('input:visible');
+          for (let index = 0; index < (await inputs.count()); index += 1) {
+            await expect(inputs.nth(index), `"${label}" input ${index + 1} was not cleared by Reset`).toHaveValue('');
+          }
+        }
         for (const key of added) {
           expect(reset.params.getAll(key).join(','), `"${key}" is still sent after Reset`).toBe(
             base!.params.getAll(key).join(',')
@@ -437,10 +492,12 @@ for (const panel of PANELS) {
       if (panel.labels.includes('Name') || panel.labels.includes('Patient Name')) await stubTranslation(page);
       const base = await openList(page, panel.path);
       test.skip(!base, 'The page did not load a paged list');
+      expect(base!.status, `initial list call ${base!.url}`).toBeLessThan(400);
 
       const picked: Array<{ label: string; value: string }> = [];
       for (const label of panel.labels) {
         if (picked.length === 2) break;
+        await expandFilterSection(page, label);
         const wrapper = wrapperOf(page, label);
         if ((await wrapper.count()) === 0) continue;
         if (await filterIsDisabled(wrapper)) continue;
